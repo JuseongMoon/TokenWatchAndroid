@@ -7,6 +7,7 @@ import com.ScienceFiction.TokenWatchAndroid.auth.TokenStore
 import com.ScienceFiction.TokenWatchAndroid.auth.oauth.OAuthException
 import com.ScienceFiction.TokenWatchAndroid.domain.AgentProvider
 import com.ScienceFiction.TokenWatchAndroid.domain.AgentSnapshot
+import com.ScienceFiction.TokenWatchAndroid.domain.AuthKind
 import com.ScienceFiction.TokenWatchAndroid.localization.AppLanguage
 import com.ScienceFiction.TokenWatchAndroid.localization.L10n
 import com.ScienceFiction.TokenWatchAndroid.localization.signInRefillsLostCard
@@ -42,11 +43,15 @@ class UsageGateway(
             return rateLimitedSnapshot(agentId, until)
         }
 
+        // The status of a refusal, kept for the wording: an API key has no refresh token, so the
+        // retry below ends in NotAuthenticated and the status is gone from the error itself.
+        var rejectedStatus: Int? = null
         return try {
             var tokens = tokenStore.validTokens(agentId, provider)
             val usage = try {
                 registry.fetchUsage(provider, tokens)
-            } catch (_: UsageException.Unauthorized) {
+            } catch (unauthorized: UsageException.Unauthorized) {
+                rejectedStatus = unauthorized.statusCode
                 tokens = tokenStore.forceRefresh(agentId, provider)
                 registry.fetchUsage(provider, tokens)
             }
@@ -88,7 +93,7 @@ class UsageGateway(
             val credentialMissing = error is OAuthException.NotAuthenticated &&
                 !signInRefillsLostCard(provider) && hasNoStoredCredential(agentId)
             errorSnapshot(
-                localizedMessage(error, localization(), provider, credentialMissing),
+                localizedMessage(error, localization(), provider, credentialMissing, rejectedStatus),
                 error.toFetchErrorReason(),
             )
         }
@@ -139,21 +144,29 @@ class UsageGateway(
          * [provider] only refines the wording for errors whose meaning is provider-specific; the
          * exception (and therefore the analytics bucket) is unchanged. [credentialMissing] says the
          * card has no stored credential at all (it was never saved, or was discarded as damaged,
-         * e.g. sealed by a keystore key that is gone).
+         * e.g. sealed by a keystore key that is gone). [rejectedStatus] is the HTTP status the
+         * provider refused the credential with, when it did.
          */
         internal fun localizedMessage(
             error: Throwable,
             l10n: L10n,
             provider: AgentProvider? = null,
             credentialMissing: Boolean = false,
+            rejectedStatus: Int? = null,
         ): String = when {
             // Signing in again would only add a new card, so the old one is to be removed.
             provider != null && credentialMissing && error is OAuthException.NotAuthenticated &&
                 !signInRefillsLostCard(provider) -> l10n.errNoSavedSignInRemoveCard
             provider != null && error is CredentialUnavailableException -> l10n.errCredential(error.reason, provider)
-            // An API key has no refresh token, so its 401 surfaces as NotAuthenticated.
-            provider == AgentProvider.OPENROUTER && error is OAuthException.NotAuthenticated ->
-                l10n.errOpenRouterKeyRejected
+            // An API key has no refresh token, so its 401 surfaces as NotAuthenticated (D025). Only a
+            // real 401: Poe also refuses with 403, which means a key without the permission.
+            provider != null && provider.authKind == AuthKind.API_KEY && error is OAuthException.NotAuthenticated &&
+                rejectedStatus == 401 ->
+                if (provider == AgentProvider.OPENROUTER) {
+                    l10n.errOpenRouterKeyRejected
+                } else {
+                    l10n.errApiKeyRejected(provider.displayName)
+                }
             provider == AgentProvider.OPENROUTER && error is UsageException.Http && error.statusCode == 403 ->
                 l10n.errOpenRouterKeyPermission
             else -> genericMessage(error, l10n)

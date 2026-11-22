@@ -27,7 +27,7 @@ abstract class ApiKeyUsageClientBase protected constructor(
         requestHeaders(tokens).forEach(requestBuilder::header)
 
         val response = transport.execute(requestBuilder.build())
-        if (response.statusCode in unauthorizedStatuses) throw UsageException.Unauthorized()
+        if (response.statusCode in unauthorizedStatuses) throw UsageException.Unauthorized(response.statusCode)
         response.requireUsageSuccess()
 
         return try {

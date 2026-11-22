@@ -90,13 +90,15 @@ class CardCredentialMessageTest {
         }
     }
 
-    /** A stored token that the server turned down (or that expired) is not "no saved sign-in". */
-    @Test fun aRejectedTokenKeepsItsUsualTextEverywhere() {
+    /**
+     * A stored credential that is refused without a 401 (or that expired) is not "no saved sign-in"
+     * either. An API key provider's 401 has its own text (D025, ApiKeyRejectionMessageTest).
+     */
+    @Test fun aStoredCredentialRefusedWithoutA401KeepsLoginRequired() {
         for (lang in Lang.entries) {
             val loc = L10n(lang)
             for (provider in AgentProvider.entries) {
-                val expected = if (provider == AgentProvider.OPENROUTER) loc.errOpenRouterKeyRejected else loc.errNotAuthenticated
-                assertEquals("$lang $provider", expected, message(OAuthException.NotAuthenticated(), loc, provider))
+                assertEquals("$lang $provider", loc.errNotAuthenticated, message(OAuthException.NotAuthenticated(), loc, provider))
             }
         }
     }
@@ -141,15 +143,16 @@ class CardCredentialMessageTest {
         }
     }
 
-    @Test fun aTokenTheServerTurnsDownStillSaysLoginRequired() = runBlocking {
-        for (provider in listOf(AgentProvider.COPILOT, AgentProvider.DEEPSEEK, AgentProvider.POE)) {
+    /** Copilot keeps its GitHub id in the stored token, so signing in again refills the card. */
+    @Test fun aCopilotTokenTheServerTurnsDownStillSaysLoginRequired() = runBlocking {
+        for (status in listOf(401, 403, null)) {
             val id = UUID.randomUUID()
             val vault = MemoryVault().apply { save(id, OAuthTokens.session("rejected-token", accountId = "1001")) }
-            val snapshot = gateway(store(vault), ProviderUsageClient { throw UsageException.Unauthorized() })
-                .fetchSnapshot(provider, id)
+            val snapshot = gateway(store(vault), ProviderUsageClient { throw UsageException.Unauthorized(status) })
+                .fetchSnapshot(AgentProvider.COPILOT, id)
 
-            assertEquals("$provider", en.errNotAuthenticated, snapshot.error)
-            assertEquals("$provider", FetchErrorReason.AUTH, snapshot.errorReason)
+            assertEquals("$status", en.errNotAuthenticated, snapshot.error)
+            assertEquals("$status", FetchErrorReason.AUTH, snapshot.errorReason)
         }
     }
 

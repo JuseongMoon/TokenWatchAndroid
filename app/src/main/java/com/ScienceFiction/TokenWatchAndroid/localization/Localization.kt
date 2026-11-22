@@ -334,8 +334,14 @@ data class L10n(val lang: Lang) {
 
     /** OpenRouter 401: the key is wrong, expired, or deleted. */
     val errOpenRouterKeyRejected get() = choose(
-        "OpenRouter가 키를 거부했습니다(HTTP 401). 키가 만료되거나 삭제되지 않았는지 확인하고 관리 키를 다시 등록해 주세요.",
-        "OpenRouter rejected the key (HTTP 401). Check that it has not expired or been deleted, then add the management key again.",
+        "OpenRouter에서 키를 거부했습니다(HTTP 401). 키가 만료되거나 삭제되지 않았는지 확인한 뒤, 이 카드를 지우고 관리 키로 다시 추가해 주세요.",
+        "OpenRouter rejected the key (HTTP 401). Check that it has not expired or been deleted, then remove this card and add it again with a management key.",
+    )
+
+    /** An API key provider's 401 (D025). [name] is the service name shown in the app. */
+    fun errApiKeyRejected(name: String) = choose(
+        "${name}에서 키를 거부했습니다(HTTP 401). 키가 만료되거나 삭제되지 않았는지 확인한 뒤, 이 카드를 지우고 새 키로 다시 추가해 주세요.",
+        "$name rejected the key (HTTP 401). Check that it has not expired or been deleted, then remove this card and add it again with a new key.",
     )
 
     /** OpenRouter 403: authenticated, but this key may not read the account's credits. */

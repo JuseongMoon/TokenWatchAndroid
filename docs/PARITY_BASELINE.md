@@ -110,6 +110,12 @@ Firebase Analytics runs against the Android app's own Firebase registration and
   credential cannot be read (a missing key or a keystore error included) cannot prove its account,
   so it is skipped: it no longer blocks the sign-in, and with no proven match the sign-in becomes a
   new card while the old card stays until the user removes it.
+- API key rejection (D025, the same texts as iOS): a 401 from Kimi, DeepSeek, Poe or ElevenLabs says
+  the service rejected the key and asks to check that it has not expired or been deleted, then to
+  remove the card and add it again with a new key; OpenRouter's 401 asks for a management key the
+  same way, and its 403 keeps the management-key text. Only a real 401 gets these texts (Poe's 403,
+  a key without the permission, still reads "Login required."), a card with no stored credential
+  keeps the D024 text first, and the analytics reason stays `auth`.
 - "hide unused graphs" split (iOS `6171f42`): a heading with two checkboxes. `percentage (0%)`
   keeps the single-toggle era key and `hide_unused` event, so existing choices carry over;
   `credit (never used)` hides credit gauges whose provider-supplied total is untouched (e.g.

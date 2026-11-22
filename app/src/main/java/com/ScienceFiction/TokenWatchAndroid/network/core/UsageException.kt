@@ -3,7 +3,11 @@ package com.ScienceFiction.TokenWatchAndroid.network.core
 import java.time.Instant
 
 sealed class UsageException(message: String, cause: Throwable? = null) : Exception(message, cause) {
-    class Unauthorized : UsageException("Authentication expired")
+    /**
+     * The provider refused the credential. [statusCode] is the HTTP status when one was received
+     * (an API key provider may refuse with 403 as well as 401); it only refines the wording.
+     */
+    class Unauthorized(val statusCode: Int? = null) : UsageException("Authentication expired")
     class RateLimited(val retryAfter: Instant?) : UsageException("Rate limited")
     class Http(val statusCode: Int, val responseBody: String) :
         UsageException("Usage request failed with HTTP $statusCode")

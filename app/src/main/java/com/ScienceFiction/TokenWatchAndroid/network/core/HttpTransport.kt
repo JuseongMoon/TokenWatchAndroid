@@ -23,7 +23,7 @@ data class NetworkResponse(
 
     fun requireUsageSuccess(now: Instant = Instant.now()): NetworkResponse {
         when (statusCode) {
-            401 -> throw UsageException.Unauthorized()
+            401 -> throw UsageException.Unauthorized(statusCode)
             429 -> throw UsageException.RateLimited(parseRetryAfter(header("Retry-After"), now))
         }
         if (statusCode !in 200..299) throw UsageException.Http(statusCode, bodyText())
