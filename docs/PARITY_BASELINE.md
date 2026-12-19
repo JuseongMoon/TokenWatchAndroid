@@ -96,6 +96,13 @@ Firebase Analytics runs against the Android app's own Firebase registration and
   `paused` and nothing is recorded during demo mode; removing an account forgets it. A fetch held back
   by the 429 backoff counts as `rate_limit`, as on iOS. Analytics bookkeeping never fails a fetch,
   and an event may be lost if the process ends right after the write.
+- User properties `agents_count` and `providers` (iOS `831120d` sends them at the same moments): sent
+  at startup, when a card is added or removed, and when the PRIVACY toggle is switched back on, with
+  collection enabled first. Signing in again to an existing card changes neither value. With no card
+  left they are `0` and unset. Android follows the list stored on the device, so nothing is sent
+  before the stored list and settings are read and the demo cards are never counted; it also sends
+  the same values again after a settings change and when demo mode ends. `providers` lists each
+  service once, where iOS repeats it per card. Android versions up to 2.0.4 never sent these two.
 - Token failures by cause (D021, iOS `b313f3d`): `usage_fetch_error.reason` for a failed token
   request follows its `LoginFailureCode`. Signed out, revoked, 400/401, or an OAuth rejection named
   in the body (`invalid_grant`, `invalid_client`, `redirect_mismatch`) is `auth`; 429 `rate_limit`;

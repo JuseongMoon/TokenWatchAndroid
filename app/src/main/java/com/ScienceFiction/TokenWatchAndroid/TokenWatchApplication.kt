@@ -275,10 +275,7 @@ class TokenWatchContainer(context: Context) : Closeable {
     }
 
     private val analyticsSyncJob = scope.launch {
-        agentStore.settings.collect { settings ->
-            analytics.setCollectionEnabled(settings.analyticsEnabled)
-            analytics.syncSettingsProperties(settings)
-        }
+        analytics.keepInSync(agentStore, savedAgents = agentRepository.agents)
     }
 
     private val providerMigrationJob = scope.launch {

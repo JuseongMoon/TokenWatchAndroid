@@ -7,7 +7,33 @@ import com.ScienceFiction.TokenWatchAndroid.data.AppSettings
 import com.ScienceFiction.TokenWatchAndroid.domain.Agent
 import com.ScienceFiction.TokenWatchAndroid.domain.WorkHoursSchedule
 import com.ScienceFiction.TokenWatchAndroid.localization.AppLanguage
+import com.ScienceFiction.TokenWatchAndroid.store.AgentStore
 import com.google.firebase.analytics.FirebaseAnalytics
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+
+/** The few SDK calls [AnalyticsService] makes, so its gates can be tested without Firebase. */
+internal interface AnalyticsSink {
+    fun setCollectionEnabled(enabled: Boolean)
+    fun setUserProperty(name: String, value: String?)
+    fun logEvent(name: String, parameters: Map<String, String>)
+}
+
+private class FirebaseSink(private val analytics: FirebaseAnalytics) : AnalyticsSink {
+    override fun setCollectionEnabled(enabled: Boolean) = analytics.setAnalyticsCollectionEnabled(enabled)
+    override fun setUserProperty(name: String, value: String?) = analytics.setUserProperty(name, value)
+    override fun logEvent(name: String, parameters: Map<String, String>) = analytics.logEvent(
+        name,
+        Bundle().apply { parameters.forEach { (key, value) -> putString(key, value) } },
+    )
+}
+
+/** Null when the SDK cannot start (no `google-services.json` in the build). */
+private fun firebaseSink(context: Context): AnalyticsSink? = runCatching {
+    FirebaseSink(FirebaseAnalytics.getInstance(context.applicationContext))
+}.getOrNull()
 
 /**
  * The app's only Firebase Analytics touchpoint, mirroring the iOS `AnalyticsService`. (The optional
@@ -26,27 +52,30 @@ import com.google.firebase.analytics.FirebaseAnalytics
  * What must never be logged is enforced at the [AnalyticsEvent] boundary: no account labels, ids,
  * emails, tokens, API keys, raw error text, OAuth URLs, or usage figures.
  */
-class AnalyticsService(
-    context: Context,
-    private val isDemo: () -> Boolean = { false },
+class AnalyticsService internal constructor(
+    private val analytics: AnalyticsSink?,
+    private val isDemo: () -> Boolean,
+    private val buildCollects: Boolean,
 ) {
-    private val analytics: FirebaseAnalytics? = runCatching {
-        FirebaseAnalytics.getInstance(context.applicationContext)
-    }.getOrNull()
+    constructor(context: Context, isDemo: () -> Boolean = { false }) : this(
+        analytics = firebaseSink(context),
+        isDemo = isDemo,
+        buildCollects = !BuildConfig.DEBUG || BuildConfig.ANALYTICS_DEBUG,
+    )
 
     /** Mirrors the persisted opt-out so non-Compose callers can read it without a Flow. */
     @Volatile
     private var collectionEnabled: Boolean = true
 
     private val isUsable: Boolean
-        get() = analytics != null && collectionEnabled && (!BuildConfig.DEBUG || BuildConfig.ANALYTICS_DEBUG)
+        get() = analytics != null && collectionEnabled && buildCollects
 
     /**
      * Whether the login failure diagnostic report may be sent: the PRIVACY opt-out and demo mode
      * gate it exactly as they gate analytics, and debug builds stay silent unless explicitly asked.
      */
     private val reportingAllowed: Boolean
-        get() = collectionEnabled && !isDemo() && (!BuildConfig.DEBUG || BuildConfig.ANALYTICS_DEBUG)
+        get() = collectionEnabled && !isDemo() && buildCollects
 
     /**
      * Whether an event logged now would actually be sent: the SDK is configured, the debug gate
@@ -56,10 +85,36 @@ class AnalyticsService(
     val isCollecting: Boolean
         get() = isUsable && !isDemo()
 
+    /**
+     * Keeps the opt-out and every agent- and settings-derived user property in step with the app,
+     * until cancelled: at startup, when a card is added or removed, when a setting changes, and when
+     * collection is switched back on or demo mode ends.
+     *
+     * [savedAgents] is the list as stored on disk, not [AgentStore.agents]: the store's list starts
+     * out empty and holds the sample cards during demo mode, and neither may be reported. Nothing is
+     * applied before the stored settings are read, since their initial value has collection on.
+     */
+    suspend fun keepInSync(store: AgentStore, savedAgents: Flow<List<Agent>>) {
+        store.awaitInitialLoad()
+        combine(savedAgents, store.settings, store.isDemo) { agents, settings, _ -> agents to settings }
+            .collect { (agents, settings) ->
+                try {
+                    // First, so that properties sent on an opt-in are not dropped by the SDK.
+                    setCollectionEnabled(settings.analyticsEnabled)
+                    syncSettingsProperties(settings)
+                    syncAgentProperties(agents)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Analytics must never take the app down; the next change sends everything again.
+                }
+            }
+    }
+
     /** Applies the opt-out to the SDK as well, so nothing is buffered while it is off. */
-    fun setCollectionEnabled(enabled: Boolean) {
+    private fun setCollectionEnabled(enabled: Boolean) {
         collectionEnabled = enabled
-        analytics?.setAnalyticsCollectionEnabled(enabled && (!BuildConfig.DEBUG || BuildConfig.ANALYTICS_DEBUG))
+        analytics?.setCollectionEnabled(enabled && buildCollects)
     }
 
     fun log(event: AnalyticsEvent) {
@@ -78,22 +133,15 @@ class AnalyticsService(
         val demo = isDemo()
         if (event.isProviderScoped && demo) return
         val parameters = if (demo) event.parameters - "provider" else event.parameters
-        analytics?.logEvent(
-            event.eventName,
-            Bundle().apply { parameters.forEach { (key, value) -> putString(key, value) } },
-        )
+        analytics?.logEvent(event.eventName, parameters)
     }
 
-    /**
-     * Agent-derived plus settings-derived properties. Skipped in demo mode so sample agents never
-     * overwrite the real profile.
-     */
-    fun syncUserProperties(agents: List<Agent>, settings: AppSettings) {
+    /** Agent-derived properties. Skipped in demo mode, like every provider-scoped event. */
+    private fun syncAgentProperties(agents: List<Agent>) {
         if (!isUsable || isDemo()) return
         analytics?.setUserProperty("agents_count", agents.size.toString())
         val tags = agents.map { it.provider.analyticsShortTag }.distinct().sorted().joinToString(",")
         analytics?.setUserProperty("providers", tags.ifEmpty { null })
-        syncSettingsProperties(settings)
     }
 
     /**
@@ -105,8 +153,8 @@ class AnalyticsService(
         analytics?.setUserProperty("notif_auth", tag)
     }
 
-    /** Settings-only properties, for call sites that have no agent list. */
-    fun syncSettingsProperties(settings: AppSettings) {
+    /** Settings-derived properties. Real values even in demo mode, so there is no demo gate. */
+    private fun syncSettingsProperties(settings: AppSettings) {
         if (!isUsable) return
         analytics?.setUserProperty("refresh_mode", refreshMode(settings.refreshInterval))
         analytics?.setUserProperty("notify", notifyMode(settings))
